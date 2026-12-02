@@ -1,6 +1,7 @@
 import contextlib
 import json
 import os
+import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
 
@@ -62,7 +63,12 @@ def init_db():
         conn.execute("""CREATE TABLE IF NOT EXISTS sos (
             id INTEGER PRIMARY KEY AUTOINCREMENT, lat REAL NOT NULL, lng REAL NOT NULL,
             people INTEGER NOT NULL, need TEXT NOT NULL, contact TEXT, note TEXT,
-            status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL)""")
+            status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL,
+            share_token TEXT)""")
+        cols = [r["name"] for r in conn.execute("PRAGMA table_info(sos)").fetchall()]
+        if "share_token" not in cols:
+            conn.execute("ALTER TABLE sos ADD COLUMN share_token TEXT")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_sos_token ON sos(share_token)")
 
 
 def now_str(delta_hours=0):
@@ -95,6 +101,13 @@ def sos_dict(row):
     minutes = (datetime.now(timezone.utc) - parse_time(d["created_at"])).total_seconds() / 60
     # priority = how urgent the need is + number of people + how long they have waited
     d["priority"] = int(NEED_POINTS.get(d["need"], 5) + min(25, d["people"] * 5) + min(20, minutes / 5))
+    return d
+
+
+def public_sos_dict(row):
+    """Safe SOS payload for shared tracking links (omits private contact field)."""
+    d = sos_dict(row)
+    d.pop("contact", None)
     return d
 
 
@@ -178,6 +191,27 @@ def sos_page():
     return render_template("index.html", page=PAGES_META["sos"])
 
 
+@app.route("/sos/track/<token>")
+def track_sos_page(token):
+    if not token:
+        return render_template("404.html"), 404
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM sos WHERE share_token = ?", (token,)).fetchone()
+    if row is None:
+        return render_template("404.html"), 404
+    page = {
+        "slug": f"/sos/track/{token}",
+        "tab": "track",
+        "noindex": True,
+        "title": "Live SOS Alert & Flood Area View | Shivamogga Flood Rescue",
+        "h1": "Live Emergency SOS Location & Flood Area",
+        "sub": "View the shared SOS location, live rescue status, and active flood-affected roads nearby.",
+        "description": "Shared emergency SOS location and surrounding flood-affected zones.",
+        "breadcrumb": [{"name": "Home", "url": "/"}, {"name": "SOS Alert", "url": f"/sos/track/{token}"}],
+    }
+    return render_template("index.html", page=page, tracked_sos=public_sos_dict(row))
+
+
 @app.route("/route")
 def route_page():
     return render_template("index.html", page=PAGES_META["route"])
@@ -205,6 +239,7 @@ def robots_txt():
         "User-agent: *\n"
         "Disallow: /rescue\n"
         "Disallow: /rescue/*\n"
+        "Disallow: /sos/track/\n"
         "Disallow: /api/\n"
         "Allow: /\n\n"
         f"Sitemap: {base}/sitemap.xml\n"
@@ -312,13 +347,31 @@ def add_sos():
         return jsonify({"error": "people must be between 1 and 200"}), 400
     contact = str(data.get("contact", ""))[:60]
     note = str(data.get("note", ""))[:300]
+    token = secrets.token_urlsafe(12)
     with get_db() as conn:
-        cur = conn.execute("INSERT INTO sos (lat, lng, people, need, contact, note, created_at) VALUES (?,?,?,?,?,?,?)",
-                           (lat, lng, people, need, contact, note, now_str()))
+        cur = conn.execute("INSERT INTO sos (lat, lng, people, need, contact, note, created_at, share_token) VALUES (?,?,?,?,?,?,?,?)",
+                           (lat, lng, people, need, contact, note, now_str(), token))
         row = conn.execute("SELECT * FROM sos WHERE id = ?", (cur.lastrowid,)).fetchone()
     # SOS details go only to logged-in rescue staff, never to the public
     socketio.emit("new_sos", sos_dict(row), room="rescue")
-    return jsonify({"id": row["id"], "message": "SOS received. Stay where you are and keep your phone charged."}), 201
+    track_url = f"{get_base_url()}/sos/track/{token}"
+    return jsonify({
+        "id": row["id"],
+        "share_token": token,
+        "track_url": track_url,
+        "message": "SOS received. Stay where you are and keep your phone charged.",
+    }), 201
+
+
+@app.route("/api/sos/track/<token>", methods=["GET"])
+def get_tracked_sos(token):
+    if not token:
+        return jsonify({"error": "not found"}), 404
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM sos WHERE share_token = ?", (token,)).fetchone()
+    if row is None:
+        return jsonify({"error": "SOS alert not found"}), 404
+    return jsonify(public_sos_dict(row))
 
 
 @app.route("/api/risk")
@@ -419,6 +472,8 @@ def update_sos(sos_id):
     if row is None:
         return jsonify({"error": "not found"}), 404
     socketio.emit("sos_update", sos_dict(row), room="rescue")
+    if row["share_token"]:
+        socketio.emit("tracked_sos_update", public_sos_dict(row), room=f"sos_{row['share_token']}")
     return jsonify(sos_dict(row))
 
 
@@ -436,6 +491,17 @@ def resolve_report(report_id):
 def on_join_rescue():
     if rescue_only():
         join_room("rescue")
+
+
+@socketio.on("join_sos_track")
+def on_join_sos_track(data):
+    token = (data or {}).get("token", "")
+    if not token or not isinstance(token, str):
+        return
+    with get_db() as conn:
+        row = conn.execute("SELECT id FROM sos WHERE share_token = ?", (token,)).fetchone()
+    if row is not None:
+        join_room(f"sos_{token}")
 
 
 if __name__ == "__main__":

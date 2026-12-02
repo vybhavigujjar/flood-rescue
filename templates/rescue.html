@@ -46,6 +46,9 @@
     <div id="side">
       <div style="margin-bottom:8px"><a href="/" class="back-home" style="margin-top:0">&larr; Public Flood Map</a></div>
       <h1>Rescue Team Dashboard <button class="ghost" id="logout" style="float:right">Log out</button></h1>
+      <label style="font-size:12px;color:#CADCFC;display:block;margin-bottom:8px;cursor:pointer">
+        <input type="checkbox" id="rescue-alerts" style="width:auto;margin-right:6px;vertical-align:middle">Enable browser &amp; sound alerts for new SOS
+      </label>
       <h2>SOS requests (most urgent first)</h2>
       <div id="sos-list"></div>
       <h2>Active flood reports</h2>
@@ -92,12 +95,35 @@
       renderReports();
     }
 
+    $("rescue-alerts").onchange = async e => {
+      if (e.target.checked && "Notification" in window && Notification.permission === "default") {
+        await Notification.requestPermission();
+      }
+    };
+
+    function alertNewSos(s) {
+      if (!$("rescue-alerts").checked) return;
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        osc.type = "sine"; osc.frequency.value = 880;
+        osc.connect(ctx.destination);
+        osc.start(); osc.stop(ctx.currentTime + 0.2);
+      } catch (e) {}
+      if ("Notification" in window && Notification.permission === "granted") {
+        const n = new Notification("New SOS (" + (NEED[s.need] || s.need) + ")", {
+          body: s.people + " people · Priority " + s.priority + (s.note ? " · " + s.note : "")
+        });
+        n.onclick = () => { window.focus(); if (map) map.setView([s.lat, s.lng], 16); };
+      }
+    }
+
     function initMap() {
       map = L.map("map").setView([13.9299, 75.5681], 13);
       L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }).addTo(map);
       const socket = io();
       socket.on("connect", () => socket.emit("join_rescue"));
-      socket.on("new_sos", s => { sosData[s.id] = s; renderSos(); });
+      socket.on("new_sos", s => { sosData[s.id] = s; renderSos(); alertNewSos(s); });
       socket.on("sos_update", s => { if (s.status === "rescued") delete sosData[s.id]; else sosData[s.id] = s; renderSos(); });
       socket.on("new_report", r => { repData[r.id] = r; renderReports(); });
       socket.on("report_resolved", d => { delete repData[d.id]; renderReports(); });

@@ -6,7 +6,11 @@
   <title>{{ page.title }}</title>
   <meta name="description" content="{{ page.description }}">
   <link rel="canonical" href="{{ BASE_URL }}{{ page.slug }}">
+  {% if page.noindex %}
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  {% else %}
   <meta name="robots" content="index, follow">
+  {% endif %}
 
   <!-- Open Graph / WhatsApp / Facebook -->
   <meta property="og:type" content="website">
@@ -121,6 +125,16 @@
     .footer-links a { color: #CADCFC; text-decoration: none; }
     .footer-links a:hover { color: #F2A541; text-decoration: underline; }
 
+    .share-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 8px; }
+    .share-btn { display: inline-block; padding: 8px 10px; border-radius: 6px; border: none; font-size: 13px; font-weight: 700; text-align: center; text-decoration: none; cursor: pointer; }
+    .share-wa { background: #25D366; color: #0B2545; }
+    .share-sms { background: #1C7293; color: #fff; }
+    .share-copy { background: #CADCFC; color: #0B2545; grid-column: 1 / -1; }
+    .status-pill { display: inline-block; padding: 2px 9px; border-radius: 12px; font-size: 11px; font-weight: 700; text-transform: uppercase; background: #D1495B; color: #fff; }
+    .status-pill.assigned { background: #F2A541; color: #0B2545; }
+    .status-pill.rescued { background: #13A89E; color: #fff; }
+    .sos-pulse { width: 18px; height: 18px; border-radius: 50%; background: #D1495B; border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(209,73,91,0.45); }
+
     @media (max-width: 800px) {
       body { flex-direction: column-reverse; }
       #sidebar { width: 100%; height: 55vh; }
@@ -187,6 +201,29 @@
         <textarea id="s-note" rows="2" maxlength="300" placeholder="e.g. 2nd floor balcony, water entered ground floor, one infant"></textarea>
         <button class="btn sos" id="s-send">Send Emergency SOS</button>
         <div class="msg" id="s-msg"></div>
+        <div class="box" id="sos-share-box" style="display:none">
+          <b>Notify a friend or family member</b><br>
+          <small style="color:#CADCFC">Share your live SOS pin &amp; nearby flood-affected roads:</small>
+          <div class="share-grid">
+            <a class="share-btn share-wa" id="share-wa" href="#" target="_blank" rel="noopener">WhatsApp Alert</a>
+            <a class="share-btn share-sms" id="share-sms" href="#">SMS Alert</a>
+            <button type="button" class="share-btn share-copy" id="share-copy">Share / Copy Live Alert Link</button>
+          </div>
+          <div style="margin-top:8px; font-size:12px;">
+            <a id="share-preview" href="#" style="color:#5DE0BF;">Open shared SOS &amp; flood view &rarr;</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel {% if page.tab == 'track' %}active{% endif %}" id="tab-track">
+        <div class="box" id="track-card" style="margin-top:0">
+          Loading shared SOS location...
+        </div>
+        <div class="box" id="track-floods">
+          <b>Flood-affected areas nearby (within 2 km)</b>
+          <div id="track-floods-list" style="margin-top:6px; color:#CADCFC;">Checking active flood reports...</div>
+        </div>
+        <button class="btn" id="track-route-btn" type="button">Find safe route from SOS location</button>
       </div>
 
       <div class="panel {% if page.tab == 'route' %}active{% endif %}" id="tab-route">
@@ -217,6 +254,7 @@
       </div>
 
       <div class="toggle"><label style="display:inline"><input type="checkbox" id="risk-toggle">Show flood risk zones</label></div>
+      <div class="toggle"><label style="display:inline"><input type="checkbox" id="alert-toggle">Enable live flood browser alerts</label></div>
       <div class="toggle legend">Flood reports:
         <span style="background:#2E9E5B"></span>low <span style="background:#F2A541"></span>medium <span style="background:#D1495B"></span>high</div>
       <div class="msg" id="info"></div>
@@ -382,7 +420,16 @@
     };
 
     // ---------- flood reports ----------
+    const reportsById = {};
+    function distMeters(lat1, lng1, lat2, lng2) {
+      const R = 6371000, r = Math.PI / 180;
+      const dLat = (lat2 - lat1) * r, dLng = (lng2 - lng1) * r;
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin(dLng / 2) ** 2;
+      return 2 * R * Math.asin(Math.sqrt(a));
+    }
+
     function addReport(r) {
+      reportsById[r.id] = r;
       if (reportLayers[r.id]) return;
       reportLayers[r.id] = L.circle([r.lat, r.lng], {
         radius: r.radius_m, color: COLORS[r.severity], fillColor: COLORS[r.severity], fillOpacity: 0.35
@@ -390,14 +437,20 @@
         "<b>" + esc(r.severity.toUpperCase()) + "</b> flood<br>Water depth: " + r.depth_cm + " cm<br>" +
         (r.note ? esc(r.note) + "<br>" : "") + "<small>" + esc(r.created_at) + " UTC</small>"
       );
+      updateTrackFloods();
     }
     function removeReport(id) {
+      delete reportsById[id];
       if (reportLayers[id]) {
         map.removeLayer(reportLayers[id]);
         delete reportLayers[id];
       }
+      updateTrackFloods();
     }
-    getJSON("/api/reports").then(r => r.ok && Array.isArray(r.body) && r.body.forEach(addReport));
+    getJSON("/api/reports").then(r => {
+      if (r.ok && Array.isArray(r.body)) r.body.forEach(addReport);
+      updateTrackFloods();
+    });
 
     $("r-send").onclick = async () => {
       if (!picked) {
@@ -413,19 +466,115 @@
       if (r.ok) $("r-note").value = "";
     };
 
-    // ---------- SOS ----------
+    // ---------- SOS & shareable notification ----------
+    const NEED_LABEL = {
+      trapped: "Trapped by floodwaters",
+      medical: "Medical assistance",
+      food_water: "Food and clean water",
+      other: "Emergency assistance"
+    };
+
     $("s-send").onclick = async () => {
       if (!picked) {
         $("s-msg").textContent = "Choose your location first (click the map or use GPS location).";
         return;
       }
       $("s-msg").textContent = "Transmitting emergency SOS...";
+      const needVal = $("s-need").value;
+      const peopleVal = $("s-people").value;
       const r = await postJSON("/api/sos", {
-        lat: picked.lat, lng: picked.lng, need: $("s-need").value, people: $("s-people").value,
+        lat: picked.lat, lng: picked.lng, need: needVal, people: peopleVal,
         contact: $("s-contact").value, note: $("s-note").value
       });
-      $("s-msg").textContent = r.ok ? r.body.message : "Error: " + (r.body.error || "Unable to send SOS");
+      if (!r.ok) {
+        $("s-msg").textContent = "Error: " + (r.body.error || "Unable to send SOS");
+        $("sos-share-box").style.display = "none";
+        return;
+      }
+      $("s-msg").textContent = r.body.message;
+      const trackUrl = r.body.track_url || (window.location.origin + "/sos/track/" + r.body.share_token);
+      const alertText = "EMERGENCY FLOOD SOS (" + (NEED_LABEL[needVal] || needVal) + ", " + peopleVal +
+        " people) at " + picked.lat.toFixed(5) + ", " + picked.lng.toFixed(5) +
+        ". View live SOS pin & flood-affected area: " + trackUrl;
+      $("share-wa").href = "https://wa.me/?text=" + encodeURIComponent(alertText);
+      $("share-sms").href = "sms:?body=" + encodeURIComponent(alertText);
+      $("share-preview").href = trackUrl;
+      $("share-copy").textContent = "Share / Copy Live Alert Link";
+      $("share-copy").onclick = async () => {
+        if (navigator.share) {
+          try {
+            await navigator.share({ title: "Emergency Flood SOS", text: alertText, url: trackUrl });
+            return;
+          } catch (e) {}
+        }
+        try {
+          await navigator.clipboard.writeText(trackUrl);
+          $("share-copy").textContent = "Alert link copied!";
+        } catch (e) {
+          $("share-copy").textContent = trackUrl;
+        }
+      };
+      $("sos-share-box").style.display = "block";
     };
+
+    // ---------- shared SOS tracking & flood area view ----------
+    const TRACKED_SOS = {{ tracked_sos | tojson if tracked_sos is defined and tracked_sos else 'null' }};
+    let trackedMarker = null;
+
+    function renderTrackedSos(s) {
+      if (!s) return;
+      const statusCls = s.status === "assigned" ? " assigned" : (s.status === "rescued" ? " rescued" : "");
+      $("track-card").innerHTML =
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">' +
+        '<b>' + esc(NEED_LABEL[s.need] || s.need) + '</b>' +
+        '<span class="status-pill' + statusCls + '">' + esc(s.status) + '</span></div>' +
+        '<div><b>People:</b> ' + esc(s.people) + '</div>' +
+        '<div><b>Location:</b> ' + s.lat.toFixed(5) + ', ' + s.lng.toFixed(5) + '</div>' +
+        (s.note ? '<div><b>Note:</b> ' + esc(s.note) + '</div>' : '') +
+        '<div><small style="color:#8da4c4">Reported: ' + esc(s.created_at) + ' UTC</small></div>';
+
+      if (trackedMarker) map.removeLayer(trackedMarker);
+      trackedMarker = L.marker([s.lat, s.lng], {
+        icon: L.divIcon({ className: "", html: '<div class="sos-pulse"></div>', iconSize: [18, 18], iconAnchor: [9, 9] })
+      }).addTo(map).bindPopup(
+        "<b>EMERGENCY SOS (" + esc(s.status.toUpperCase()) + ")</b><br>" +
+        esc(NEED_LABEL[s.need] || s.need) + " · " + esc(s.people) + " people" +
+        (s.note ? "<br>" + esc(s.note) : "")
+      ).openPopup();
+    }
+
+    function updateTrackFloods() {
+      if (!TRACKED_SOS) return;
+      const nearby = Object.values(reportsById)
+        .map(r => ({ r, dist: Math.round(distMeters(TRACKED_SOS.lat, TRACKED_SOS.lng, r.lat, r.lng)) }))
+        .filter(x => x.dist <= 2000)
+        .sort((a, b) => a.dist - b.dist);
+      const box = $("track-floods-list");
+      if (!box) return;
+      if (!nearby.length) {
+        box.innerHTML = "No active flood reports within 2 km of this SOS.";
+        return;
+      }
+      box.innerHTML = nearby.slice(0, 6).map(x =>
+        '<div style="margin-top:4px">&bull; <b>' + esc(x.r.severity.toUpperCase()) + '</b> (' +
+        x.r.depth_cm + ' cm) — ' + x.dist + ' m away' +
+        (x.r.note ? ' (' + esc(x.r.note) + ')' : '') + '</div>'
+      ).join("");
+    }
+
+    if (TRACKED_SOS) {
+      renderTrackedSos(TRACKED_SOS);
+      setPicked(TRACKED_SOS.lat, TRACKED_SOS.lng);
+      map.setView([TRACKED_SOS.lat, TRACKED_SOS.lng], 15);
+      $("risk-toggle").checked = true;
+      riskLayer.addTo(map);
+      drawRisk();
+      $("track-route-btn").onclick = () => {
+        setPicked(TRACKED_SOS.lat, TRACKED_SOS.lng);
+        switchTab("route", true);
+        $("rt-go").click();
+      };
+    }
 
     // ---------- shelters ----------
     getJSON("/api/shelters").then(r => {
@@ -503,15 +652,60 @@
       }
     };
 
-    // ---------- live updates ----------
+    // ---------- browser alerts & live updates ----------
+    $("alert-toggle").onchange = async e => {
+      if (!e.target.checked) return;
+      if (!("Notification" in window)) {
+        $("info").textContent = "This browser does not support notifications.";
+        e.target.checked = false;
+        return;
+      }
+      if (Notification.permission === "default") {
+        const perm = await Notification.requestPermission();
+        if (perm !== "granted") {
+          $("info").textContent = "Browser notification permission was denied.";
+          e.target.checked = false;
+          return;
+        }
+      } else if (Notification.permission === "denied") {
+        $("info").textContent = "Notifications are blocked in browser settings.";
+        e.target.checked = false;
+        return;
+      }
+      $("info").textContent = "Live flood browser alerts enabled.";
+    };
+
+    function notifyFlood(r) {
+      const text = r.severity.toUpperCase() + " flood (" + r.depth_cm + " cm)" + (r.note ? " — " + r.note : "");
+      $("info").textContent = "New flood alert: " + text;
+      if ($("alert-toggle").checked && "Notification" in window && Notification.permission === "granted") {
+        const n = new Notification("Flood Alert in Shivamogga", { body: text });
+        n.onclick = () => {
+          window.focus();
+          map.setView([r.lat, r.lng], 16);
+        };
+      }
+    }
+
     try {
       const socket = io();
+      socket.on("connect", () => {
+        if (TRACKED_SOS && TRACKED_SOS.share_token) {
+          socket.emit("join_sos_track", { token: TRACKED_SOS.share_token });
+        }
+      });
       function onChange() {
         if ($("risk-toggle").checked) drawRisk();
         if (lastRouteFrom) $("rt-msg").textContent = "Flood conditions updated. Click Find safe evacuation route to refresh.";
       }
-      socket.on("new_report", r => { addReport(r); onChange(); });
+      socket.on("new_report", r => { addReport(r); onChange(); notifyFlood(r); });
       socket.on("report_resolved", d => { removeReport(d.id); onChange(); });
+      socket.on("tracked_sos_update", s => {
+        if (TRACKED_SOS && s.share_token === TRACKED_SOS.share_token) {
+          Object.assign(TRACKED_SOS, s);
+          renderTrackedSos(TRACKED_SOS);
+        }
+      });
     } catch (e) {
       console.warn("WebSocket live updates unavailable:", e);
     }

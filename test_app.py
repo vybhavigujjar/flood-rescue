@@ -90,6 +90,30 @@ assert "# Shivamogga Flood Rescue System" in llms
 fav = c.get("/favicon.ico")
 assert fav.status_code == 200
 
+# 10. Shareable SOS notification link & live flood tracking view
+sos_res = c.post("/api/sos", json={
+    "lat": HERE["lat"], "lng": HERE["lng"], "people": 3,
+    "need": "trapped", "contact": "9999999999", "note": "Near bridge"
+})
+assert sos_res.status_code == 201
+sos_body = sos_res.get_json()
+assert sos_body["share_token"]
+assert "/sos/track/" + sos_body["share_token"] in sos_body["track_url"]
+
+track_pg = c.get("/sos/track/" + sos_body["share_token"])
+assert track_pg.status_code == 200
+track_html = track_pg.get_data(as_text=True)
+assert 'content="noindex, nofollow, noarchive"' in track_html
+assert "Near bridge" in track_html
+assert "9999999999" not in track_html
+
+track_api = c.get("/api/sos/track/" + sos_body["share_token"]).get_json()
+assert track_api["need"] == "trapped"
+assert "contact" not in track_api
+
+assert c.get("/sos/track/invalid-token-does-not-exist").status_code == 404
+assert "Disallow: /sos/track/" in robots
+
 if os.path.exists(TEST_DB):
     try:
         os.remove(TEST_DB)
