@@ -182,6 +182,18 @@
         <textarea id="r-note" rows="2" maxlength="300" placeholder="e.g. road submerged near Gandhi Park junction, current flowing fast"></textarea>
         <button class="btn" id="r-send">Report flood</button>
         <div class="msg" id="r-msg"></div>
+        <div class="box" id="report-share-box" style="display:none">
+          <b>Share this flood alert</b><br>
+          <small style="color:#CADCFC">Warn friends or neighbors with a direct link to this flooded road:</small>
+          <div class="share-grid">
+            <a class="share-btn share-wa" id="r-share-wa" href="#" target="_blank" rel="noopener">WhatsApp Alert</a>
+            <a class="share-btn share-sms" id="r-share-sms" href="#">SMS Alert</a>
+            <button type="button" class="share-btn share-copy" id="r-share-copy">Share / Copy Flood Alert Link</button>
+          </div>
+          <div style="margin-top:8px; font-size:12px;">
+            <a id="r-share-preview" href="#" style="color:#5DE0BF;">Open shared flood alert view &rarr;</a>
+          </div>
+        </div>
       </div>
 
       <div class="panel {% if page.tab == 'sos' %}active{% endif %}" id="tab-sos">
@@ -224,6 +236,22 @@
           <div id="track-floods-list" style="margin-top:6px; color:#CADCFC;">Checking active flood reports...</div>
         </div>
         <button class="btn" id="track-route-btn" type="button">Find safe route from SOS location</button>
+      </div>
+
+      <div class="panel {% if page.tab == 'report-view' %}active{% endif %}" id="tab-report-view">
+        <div class="box" id="report-view-card" style="margin-top:0">
+          Loading shared flood alert...
+        </div>
+        <div class="box" id="report-view-share">
+          <b>Forward this flood alert</b><br>
+          <small style="color:#CADCFC">Share this flooded location link with friends &amp; neighbors:</small>
+          <div class="share-grid">
+            <a class="share-btn share-wa" id="rv-share-wa" href="#" target="_blank" rel="noopener">WhatsApp Alert</a>
+            <a class="share-btn share-sms" id="rv-share-sms" href="#">SMS Alert</a>
+            <button type="button" class="share-btn share-copy" id="rv-share-copy">Share / Copy Flood Alert Link</button>
+          </div>
+        </div>
+        <button class="btn" id="report-view-route-btn" type="button">Check safe evacuation route</button>
       </div>
 
       <div class="panel {% if page.tab == 'route' %}active{% endif %}" id="tab-route">
@@ -366,6 +394,8 @@
       if (path === "/sos") target = "sos";
       else if (path === "/route") target = "route";
       else if (path === "/first-aid") target = "aid";
+      else if (path.startsWith("/sos/track/")) target = "track";
+      else if (path.startsWith("/report/")) target = "report-view";
       switchTab(target, false);
     });
 
@@ -431,11 +461,13 @@
     function addReport(r) {
       reportsById[r.id] = r;
       if (reportLayers[r.id]) return;
+      const repUrl = r.report_url || (window.location.origin + "/report/" + r.id);
       reportLayers[r.id] = L.circle([r.lat, r.lng], {
         radius: r.radius_m, color: COLORS[r.severity], fillColor: COLORS[r.severity], fillOpacity: 0.35
       }).addTo(map).bindPopup(
         "<b>" + esc(r.severity.toUpperCase()) + "</b> flood<br>Water depth: " + r.depth_cm + " cm<br>" +
-        (r.note ? esc(r.note) + "<br>" : "") + "<small>" + esc(r.created_at) + " UTC</small>"
+        (r.note ? esc(r.note) + "<br>" : "") + "<small>" + esc(r.created_at) + " UTC</small><br>" +
+        '<a href="' + esc(repUrl) + '" style="color:#1C7293;font-weight:600">Share / open flood link &rarr;</a>'
       );
       updateTrackFloods();
     }
@@ -452,6 +484,35 @@
       updateTrackFloods();
     });
 
+    function setupShareBox(ids, title, alertText, shareUrl, defaultCopyLabel) {
+      $(ids.wa).href = "https://wa.me/?text=" + encodeURIComponent(alertText);
+      $(ids.sms).href = "sms:?body=" + encodeURIComponent(alertText);
+      if (ids.preview) $(ids.preview).href = shareUrl;
+      const copyBtn = $(ids.copy);
+      copyBtn.textContent = defaultCopyLabel;
+      copyBtn.onclick = async () => {
+        if (navigator.share) {
+          try {
+            await navigator.share({ title, text: alertText, url: shareUrl });
+            return;
+          } catch (e) {}
+        }
+        try {
+          await navigator.clipboard.writeText(shareUrl);
+          copyBtn.textContent = "Alert link copied!";
+        } catch (e) {
+          copyBtn.textContent = shareUrl;
+        }
+      };
+      if (ids.box) $(ids.box).style.display = "block";
+    }
+
+    function reportAlertMessage(r, repUrl) {
+      return "FLOOD ALERT (" + r.severity.toUpperCase() + ", " + r.depth_cm + " cm depth) at " +
+        r.lat.toFixed(5) + ", " + r.lng.toFixed(5) +
+        (r.note ? " — " + r.note : "") + ". View on map: " + repUrl;
+    }
+
     $("r-send").onclick = async () => {
       if (!picked) {
         $("r-msg").textContent = "Click the map to choose the location first.";
@@ -463,7 +524,19 @@
         depth_cm: $("r-depth").value, note: $("r-note").value
       });
       $("r-msg").textContent = r.ok ? "Report sent. Thank you!" : "Error: " + (r.body.error || "Unable to submit");
-      if (r.ok) $("r-note").value = "";
+      if (!r.ok) {
+        $("report-share-box").style.display = "none";
+        return;
+      }
+      $("r-note").value = "";
+      const repUrl = r.body.report_url || (window.location.origin + "/report/" + r.body.id);
+      setupShareBox(
+        { wa: "r-share-wa", sms: "r-share-sms", copy: "r-share-copy", preview: "r-share-preview", box: "report-share-box" },
+        "Flood Alert in Shivamogga",
+        reportAlertMessage(r.body, repUrl),
+        repUrl,
+        "Share / Copy Flood Alert Link"
+      );
     };
 
     // ---------- SOS & shareable notification ----------
@@ -496,25 +569,13 @@
       const alertText = "EMERGENCY FLOOD SOS (" + (NEED_LABEL[needVal] || needVal) + ", " + peopleVal +
         " people) at " + picked.lat.toFixed(5) + ", " + picked.lng.toFixed(5) +
         ". View live SOS pin & flood-affected area: " + trackUrl;
-      $("share-wa").href = "https://wa.me/?text=" + encodeURIComponent(alertText);
-      $("share-sms").href = "sms:?body=" + encodeURIComponent(alertText);
-      $("share-preview").href = trackUrl;
-      $("share-copy").textContent = "Share / Copy Live Alert Link";
-      $("share-copy").onclick = async () => {
-        if (navigator.share) {
-          try {
-            await navigator.share({ title: "Emergency Flood SOS", text: alertText, url: trackUrl });
-            return;
-          } catch (e) {}
-        }
-        try {
-          await navigator.clipboard.writeText(trackUrl);
-          $("share-copy").textContent = "Alert link copied!";
-        } catch (e) {
-          $("share-copy").textContent = trackUrl;
-        }
-      };
-      $("sos-share-box").style.display = "block";
+      setupShareBox(
+        { wa: "share-wa", sms: "share-sms", copy: "share-copy", preview: "share-preview", box: "sos-share-box" },
+        "Emergency Flood SOS",
+        alertText,
+        trackUrl,
+        "Share / Copy Live Alert Link"
+      );
     };
 
     // ---------- shared SOS tracking & flood area view ----------
@@ -574,6 +635,52 @@
         switchTab("route", true);
         $("rt-go").click();
       };
+    }
+
+    // ---------- shared flood report view ----------
+    const SHARED_REPORT = {{ shared_report | tojson if shared_report is defined and shared_report else 'null' }};
+    let sharedReportHighlight = null;
+
+    function renderSharedReport(r) {
+      if (!r) return;
+      const statusText = r.active ? "active" : (r.resolved ? "resolved" : "expired");
+      const statusCls = r.active ? "" : (r.resolved ? " rescued" : " assigned");
+      $("report-view-card").innerHTML =
+        '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">' +
+        '<b>' + esc(r.severity.toUpperCase()) + ' Flood Alert</b>' +
+        '<span class="status-pill' + statusCls + '">' + esc(statusText) + '</span></div>' +
+        '<div><b>Water depth:</b> ' + esc(r.depth_cm) + ' cm</div>' +
+        '<div><b>Affected radius:</b> ' + esc(r.radius_m) + ' m</div>' +
+        '<div><b>Location:</b> ' + r.lat.toFixed(5) + ', ' + r.lng.toFixed(5) + '</div>' +
+        (r.note ? '<div><b>Note:</b> ' + esc(r.note) + '</div>' : '') +
+        '<div><small style="color:#8da4c4">Reported: ' + esc(r.created_at) + ' UTC</small></div>';
+
+      if (sharedReportHighlight) map.removeLayer(sharedReportHighlight);
+      if (r.active) {
+        addReport(r);
+        if (reportLayers[r.id]) reportLayers[r.id].openPopup();
+      } else {
+        sharedReportHighlight = L.circle([r.lat, r.lng], {
+          radius: r.radius_m, color: "#8a8a8a", dashArray: "6 6", fillColor: "#8a8a8a", fillOpacity: 0.15
+        }).addTo(map).bindPopup(
+          "<b>" + esc(r.severity.toUpperCase()) + "</b> flood (" + esc(statusText) + ")<br>Water depth: " + r.depth_cm + " cm"
+        ).openPopup();
+      }
+
+      const repUrl = r.report_url || (window.location.origin + "/report/" + r.id);
+      setupShareBox(
+        { wa: "rv-share-wa", sms: "rv-share-sms", copy: "rv-share-copy" },
+        "Flood Alert in Shivamogga",
+        reportAlertMessage(r, repUrl),
+        repUrl,
+        "Share / Copy Flood Alert Link"
+      );
+    }
+
+    if (SHARED_REPORT) {
+      renderSharedReport(SHARED_REPORT);
+      map.setView([SHARED_REPORT.lat, SHARED_REPORT.lng], 16);
+      $("report-view-route-btn").onclick = () => switchTab("route", true);
     }
 
     // ---------- shelters ----------
@@ -699,7 +806,15 @@
         if (lastRouteFrom) $("rt-msg").textContent = "Flood conditions updated. Click Find safe evacuation route to refresh.";
       }
       socket.on("new_report", r => { addReport(r); onChange(); notifyFlood(r); });
-      socket.on("report_resolved", d => { removeReport(d.id); onChange(); });
+      socket.on("report_resolved", d => {
+        removeReport(d.id);
+        if (SHARED_REPORT && d.id === SHARED_REPORT.id) {
+          SHARED_REPORT.resolved = 1;
+          SHARED_REPORT.active = false;
+          renderSharedReport(SHARED_REPORT);
+        }
+        onChange();
+      });
       socket.on("tracked_sos_update", s => {
         if (TRACKED_SOS && s.share_token === TRACKED_SOS.share_token) {
           Object.assign(TRACKED_SOS, s);

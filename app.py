@@ -83,6 +83,8 @@ def parse_time(s):
 def report_dict(row):
     d = {k: row[k] for k in row.keys()}
     d["radius_m"] = risk.RADIUS_M[d["severity"]]
+    d["active"] = (d["resolved"] == 0) and (d["created_at"] >= now_str(REPORT_LIFETIME_HOURS))
+    d["report_url"] = f"{get_base_url()}/report/{d['id']}"
     return d
 
 
@@ -184,6 +186,30 @@ def index():
 @app.route("/report")
 def report_page():
     return render_template("index.html", page=PAGES_META["report"])
+
+
+@app.route("/report/<int:report_id>")
+def report_detail_page(report_id):
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+    if row is None:
+        return render_template("404.html"), 404
+    rep = report_dict(row)
+    sev = rep["severity"].upper()
+    status_label = "Active" if rep["active"] else ("Resolved" if rep["resolved"] else "Expired")
+    page = {
+        "slug": f"/report/{report_id}",
+        "tab": "report-view",
+        "title": f"{sev} Flood Alert ({rep['depth_cm']} cm) | Shivamogga Flood Rescue",
+        "h1": f"{sev} Flood Alert ({rep['depth_cm']} cm)",
+        "sub": f"Status: {status_label}. Shared flood location, impact radius, and safe evacuation routing.",
+        "description": (
+            f"{sev} flood alert ({rep['depth_cm']} cm water depth, {rep['radius_m']} m impact radius, "
+            f"{status_label.lower()}) in Shivamogga."
+        ),
+        "breadcrumb": [{"name": "Home", "url": "/"}, {"name": "Flood Alert", "url": f"/report/{report_id}"}],
+    }
+    return render_template("index.html", page=page, shared_report=rep)
 
 
 @app.route("/sos")
@@ -307,6 +333,15 @@ def api_shelters():
 @app.route("/api/reports", methods=["GET"])
 def list_reports():
     return jsonify(active_reports())
+
+
+@app.route("/api/reports/<int:report_id>", methods=["GET"])
+def get_report(report_id):
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM reports WHERE id = ?", (report_id,)).fetchone()
+    if row is None:
+        return jsonify({"error": "Flood report not found"}), 404
+    return jsonify(report_dict(row))
 
 
 @app.route("/api/reports", methods=["POST"])

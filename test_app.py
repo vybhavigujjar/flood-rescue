@@ -114,6 +114,34 @@ assert "contact" not in track_api
 assert c.get("/sos/track/invalid-token-does-not-exist").status_code == 404
 assert "Disallow: /sos/track/" in robots
 
+# 11. Shareable flood report link & detail view
+rep_res = c.post("/api/reports", json={
+    "lat": HERE["lat"], "lng": HERE["lng"], "severity": "medium",
+    "depth_cm": 45, "note": "Main road waterlogged"
+})
+assert rep_res.status_code == 201
+rep_body = rep_res.get_json()
+assert rep_body["active"] is True
+assert "/report/" + str(rep_body["id"]) in rep_body["report_url"]
+
+rep_pg = c.get("/report/" + str(rep_body["id"]))
+assert rep_pg.status_code == 200
+rep_html = rep_pg.get_data(as_text=True)
+assert "MEDIUM Flood Alert (45 cm)" in rep_html
+assert "Main road waterlogged" in rep_html
+
+rep_api = c.get("/api/reports/" + str(rep_body["id"]))
+assert rep_api.status_code == 200
+assert rep_api.get_json()["active"] is True
+
+assert c.post("/api/reports/" + str(rep_body["id"]) + "/resolve").status_code == 200
+rep_resolved_api = c.get("/api/reports/" + str(rep_body["id"])).get_json()
+assert rep_resolved_api["resolved"] == 1 and rep_resolved_api["active"] is False
+assert "Status: Resolved" in c.get("/report/" + str(rep_body["id"])).get_data(as_text=True)
+
+assert c.get("/report/999999").status_code == 404
+assert c.get("/api/reports/999999").status_code == 404
+
 if os.path.exists(TEST_DB):
     try:
         os.remove(TEST_DB)
